@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>skii_bbshop • Prise de RDV</title>
+
+    <!-- Tailwind CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>tailwind.config = { theme: { extend: {} } };</script>
+
+    <!-- React & ReactDOM UMD -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <!-- Babel Standalone to transpile JSX in the browser -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>html, body { background: #111827; }</style>
+  </head>
+  <body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+      const { useState, useEffect } = React;
+
+      const BRAND = {
+        name: "skii_bbshop",
+        tagline: "Fresh fades. Clean lines. Rendez-vous faciles.",
+        city: "Kourou, Guyane",
+      };
+
+      const CONTACT = {
+        phone: "+594 694 16 82 77",
+        whatsapp: "+594694168277",
+        address: "4 Rue Jean Marie Djibaou, 97310 Kourou",
+        mapsUrl: "https://maps.google.com/?q=4+Rue+Jean+Marie+Djibaou+97310+Kourou",
+        instagram: "https://www.instagram.com/skii_bbshop?igsh=MWJyYW00a2EzN3o0",
+        hours: [
+          { day: "Lun", open: "09:00", close: "20:00" },
+          { day: "Mar", open: "09:00", close: "20:00" },
+          { day: "Mer", open: "09:00", close: "20:00" },
+          { day: "Jeu", open: "09:00", close: "20:00" },
+          { day: "Ven", open: "09:00", close: "20:00" },
+          { day: "Sam", open: "09:00", close: "20:00" },
+          { day: "Dim", open: "09:00", close: "20:00" },
+        ],
+      };
+
+      // Admin-only settings
+      const ADMIN_CODE = "skii973"; // change this code and share only with the barber
+      const TIMEZONE = "America/Cayenne"; // Kourou (UTC-3)
+
+      function getPriceForDay(dayIndex) {
+        if (dayIndex === 0) return "15€";
+        if (dayIndex === 6) return "12€";
+        return "10€";
+      }
+
+      const SERVICES = [
+        { name: "Coupe classique", time: "30 min" },
+        { name: "Taper / Dégradé", time: "45 min" },
+        { name: "Contour", time: "15 min", price: "5€" },
+      ];
+
+      // --- utils ---
+      const toMinutes = (hhmm) => { const [h,m]=hhmm.split(":").map(Number); return h*60+m; };
+      const fromMinutes = (m) => { const h=String(Math.floor(m/60)).padStart(2,"0"); const mm=String(m%60).padStart(2,"0"); return `${h}:${mm}`; };
+      const pad2 = (n) => String(n).padStart(2,'0');
+      const icsDate = (y,m,d,hh,mm) => `${y}${pad2(m)}${pad2(d)}T${pad2(hh)}${pad2(mm)}00`;
+
+      function BarberBooking() {
+        const [open, setOpen] = useState(false);
+        const [isAdmin, setIsAdmin] = useState(false);
+        const [showAdminLogin, setShowAdminLogin] = useState(false);
+        const [adminInput, setAdminInput] = useState("");
+
+        // booking form
+        const [firstName, setFirstName] = useState("");
+        const [lastName, setLastName] = useState("");
+        const [service, setService] = useState(SERVICES[0].name);
+        const [date, setDate] = useState("");
+        const [time, setTime] = useState("");
+
+        const durationByService = (s) => (s === "Taper / Dégradé" ? 45 : s === "Contour" ? 15 : 30);
+        const dayIdxFromDate = (dStr) => (dStr ? new Date(dStr + "T00:00:00").getDay() : null);
+
+        const hoursMap = { Dim:0, Lun:1, Mar:2, Mer:3, Jeu:4, Ven:5, Sam:6 };
+        const getOpenCloseForDate = (dStr) => {
+          const idx = dayIdxFromDate(dStr);
+          if (idx === null) return null;
+          const key = Object.keys(hoursMap).find((k)=>hoursMap[k]===idx);
+          const h = CONTACT.hours.find((x)=>x.day===key);
+          if (!h || h.open === "Fermé") return null;
+          return { open: h.open, close: h.close };
+        };
+
+        // local storage availability (demo)
+        const readBookings = () => { try { return JSON.parse(localStorage.getItem("bookings_v1")||"{}"); } catch { return {}; } };
+        const writeBookings = (data) => localStorage.setItem("bookings_v1", JSON.stringify(data));
+        const isOverlap = (aStart,aEnd,bStart,bEnd) => Math.max(aStart,bStart) < Math.min(aEnd,bEnd);
+        const isSlotAvailable = (dStr, startHHMM, durationMin) => {
+          const store = readBookings();
+          const list = store[dStr] || [];
+          const start = toMinutes(startHHMM), end = start + durationMin;
+          return !list.some(r => isOverlap(start,end,r.start,r.end));
+        };
+        const reserveSlotLocally = (dStr, startHHMM, durationMin, payload) => {
+          const store = readBookings();
+          const list = store[dStr] || [];
+          const start = toMinutes(startHHMM), end = start + durationMin;
+          list.push({ start, end, ...payload });
+          store[dStr] = list; writeBookings(store);
+        };
+        const getAvailableTimes = (dStr, durationMin, step=60) => {
+          const range = getOpenCloseForDate(dStr);
+          if (!range) return [];
+          const start = toMinutes(range.open), close = toMinutes(range.close);
+          const out = [];
+          for (let t = start; t + durationMin <= close; t += step) {
+            const hhmm = fromMinutes(t);
+            if (isSlotAvailable(dStr, hhmm, durationMin)) out.push(hhmm);
+          }
+          return out;
+        };
+
+        const priceFor = () => {
+          if (service === "Contour") return "5€";
+          const idx = dayIdxFromDate(date) ?? new Date().getDay();
+          return getPriceForDay(idx);
+        };
+
+        const handleWhatsapp = () => {
+          if (!firstName || !lastName || !service || !date || !time) {
+            alert("Merci de compléter tous les champs.");
+            return;
+          }
+          const dur = durationByService(service);
+          if (!isSlotAvailable(date, time, dur)) {
+            alert("Créneau indisponible, merci de choisir une autre heure.");
+            return;
+          }
+          reserveSlotLocally(date, time, dur, { name: firstName+" "+lastName, service });
+          const msg = `Bonjour, je souhaite réserver :%0A- Nom: ${firstName} ${lastName}%0A- Service: ${service}%0A- Date: ${date}%0A- Heure: ${time}%0A- Tarif: ${priceFor()}%0A%0AMerci !`;
+          const url = `https://wa.me/${CONTACT.whatsapp}?text=${msg}`;
+          window.open(url, "_blank");
+        };
+
+        // Export .ICS — admin only
+        const exportICS = () => {
+          const store = readBookings();
+          let ics = "BEGIN:VCALENDAR\r\n" +
+                    "VERSION:2.0\r\n" +
+                    "PRODID:-//skii_bbshop//Agenda//FR\r\n" +
+                    "CALSCALE:GREGORIAN\r\n" +
+                    "METHOD:PUBLISH\r\n";
+
+          const now = new Date();
+          const dtstamp = `${now.getUTCFullYear()}${pad2(now.getUTCMonth()+1)}${pad2(now.getUTCDate())}T${pad2(now.getUTCHours())}${pad2(now.getUTCMinutes())}${pad2(now.getUTCSeconds())}Z`;
+
+          for (const dStr of Object.keys(store)) {
+            const [Y, M, D] = dStr.split('-').map(Number);
+            const items = store[dStr] || [];
+            items.forEach((ev, idx) => {
+              const startH = Math.floor(ev.start / 60), startM = ev.start % 60;
+              const endH = Math.floor(ev.end / 60), endM = ev.end % 60;
+              const DTSTART = icsDate(Y, M, D, startH, startM);
+              const DTEND = icsDate(Y, M, D, endH, endM);
+              const uid = `${dStr}-${ev.start}-${idx}@skii_bbshop`;
+              const summary = `${ev.service} - ${ev.name}`;
+              const desc = `RDV ${ev.service} pour ${ev.name}\nTéléphone: ${CONTACT.phone}\nWhatsApp: ${CONTACT.whatsapp}`;
+
+              ics += "BEGIN:VEVENT\r\n" +
+                     `UID:${uid}\r\n` +
+                     `DTSTAMP:${dtstamp}\r\n` +
+                     `DTSTART;TZID=${TIMEZONE}:${DTSTART}\r\n` +
+                     `DTEND;TZID=${TIMEZONE}:${DTEND}\r\n` +
+                     `SUMMARY:${summary}\r\n` +
+                     `LOCATION:${CONTACT.address}\r\n` +
+                     `DESCRIPTION:${desc}\r\n` +
+                     "END:VEVENT\r\n";
+            });
+          }
+
+          ics += "END:VCALENDAR";
+
+          const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'agenda_skii_bbshop.ics';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+        };
+
+        // Admin helpers
+        const allBookingsList = () => {
+          const store = readBookings();
+          const out = [];
+          Object.keys(store).sort().forEach(dStr => {
+            const items = store[dStr] || [];
+            items.sort((a,b)=> a.start - b.start).forEach(r => {
+              out.push({ date: dStr, start: r.start, end: r.end, name: r.name, service: r.service });
+            });
+          });
+          return out;
+        };
+        const clearBookings = () => {
+          if (confirm('Supprimer toutes les réservations locales ?')) {
+            localStorage.removeItem('bookings_v1');
+            alert('Réservations locales supprimées.');
+          }
+        };
+
+        // lock body scroll + open admin login if hash/query present
+        useEffect(()=>{
+          document.body.style.overflow = open ? "hidden" : "";
+          const params = new URLSearchParams(window.location.search);
+          if (window.location.hash === '#admin' || params.has('admin')) {
+            setShowAdminLogin(true);
+          }
+          return ()=>{ document.body.style.overflow=""; };
+        },[open]);
+
+        const priceToday = getPriceForDay(new Date().getDay());
+
+        return (
+          <div className="min-h-screen bg-neutral-900 text-white">
+            {/* Nav */}
+            <nav className="sticky top-0 z-20 backdrop-blur bg-neutral-900/70 border-b border-neutral-800">
+              <div className="mx-auto max-w-6xl px-4 py-3 flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-2xl bg-red-600 grid place-items-center shadow-lg shadow-red-600/30">✂️</div>
+                  <div>
+                    <p className="font-semibold tracking-wide">{BRAND.name}</p>
+                    <p className="text-xs text-neutral-400">{BRAND.city}</p>
+                  </div>
+                </div>
+                <div className="hidden md:flex items-center gap-6 text-sm">
+                  <a href="#services" className="hover:text-neutral-300">Services</a>
+                  <a href="#booking" className="hover:text-neutral-300">Prendre RDV</a>
+                  <a href="#contact" className="hover:text-neutral-300">Contact</a>
+                  {isAdmin && <a href="#admin" className="hover:text-neutral-300">Admin</a>}
+                </div>
+                <button onClick={()=>setOpen(!open)} className="md:hidden p-2 border border-neutral-700 rounded-xl">Menu</button>
+              </div>
+              {open && (
+                <div className="md:hidden px-4 pb-4 space-y-2 bg-neutral-900/90">
+                  <a href="#services" className="block py-2 border-b border-neutral-800">Services</a>
+                  <a href="#booking" className="block py-2 border-b border-neutral-800">Prendre RDV</a>
+                  <a href="#contact" className="block py-2">Contact</a>
+                  {isAdmin && <a href="#admin" className="block py-2">Admin</a>}
+                </div>
+              )}
+            </nav>
+
+            {/* Hero */}
+            <header className="relative overflow-hidden">
+              <div className="absolute inset-0 bg-gradient-to-br from-neutral-900 via-neutral-900 to-neutral-800" />
+              <div className="absolute -right-24 -top-24 w-72 h-72 rounded-full bg-red-600/20 blur-3xl" />
+              <div className="mx-auto max-w-6xl px-4 py-20 grid md:grid-cols-2 gap-10 items-center">
+                <div>
+                  <h1 className="text-4xl md:text-6xl font-extrabold leading-tight">{BRAND.tagline}</h1>
+                  <p className="mt-4 text-neutral-300">Réservez votre créneau en quelques secondes. Tarifs clairs et service soigné.</p>
+                  <div className="mt-8 flex flex-wrap items-center gap-3">
+                    <a href="#booking" className="px-5 py-3 rounded-2xl bg-red-600 hover:bg-red-500 transition shadow-lg shadow-red-600/30 inline-flex items-center gap-2 font-medium">Prendre RDV</a>
+                    <a href={CONTACT.instagram} target="_blank" rel="noreferrer noopener" className="px-5 py-3 rounded-2xl border border-neutral-700 hover:border-neutral-600 transition inline-flex items-center gap-2">Instagram</a>
+                    <a href={`https://wa.me/${CONTACT.whatsapp}`} target="_blank" rel="noreferrer noopener" className="px-5 py-3 rounded-2xl border border-neutral-700 hover:border-neutral-600 transition inline-flex items-center gap-2">WhatsApp</a>
+                  </div>
+                </div>
+                <div className="md:justify-self-end">
+                  <div className="aspect-[4/5] w-full max-w-sm rounded-3xl overflow-hidden border border-neutral-800 shadow-2xl">
+                    <div className="w-full h-full bg-[url('https://images.unsplash.com/photo-1593702274765-1b49a0620c74?q=80&w=1200&auto=format&fit=crop')] bg-cover bg-center" />
+                  </div>
+                </div>
+              </div>
+            </header>
+
+            {/* Services */}
+            <section id="services" className="mx-auto max-w-6xl px-4 py-16">
+              <h2 className="text-2xl md:text-3xl font-bold">Services & Tarifs</h2>
+              <p className="mt-2 text-neutral-300">Prix du jour : {priceToday}</p>
+              <div className="mt-8 grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                {SERVICES.map((s) => (
+                  <div key={s.name} className="rounded-2xl border border-neutral-800 p-5 bg-neutral-900/50 hover:bg-neutral-900 transition shadow">
+                    <div className="flex items-start justify-between">
+                      <h3 className="font-semibold text-lg">{s.name}</h3>
+                      <span className="rounded-xl bg-red-600/10 text-red-400 px-3 py-1 text-xs">{s.time}</span>
+                    </div>
+                    <p className="mt-4 text-3xl font-bold">{s.price ? s.price : priceFor()}</p>
+                    <a href="#booking" className="mt-6 inline-block px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 font-medium">Réserver</a>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            {/* Booking */}
+            <section id="booking" className="mx-auto max-w-6xl px-4 py-16">
+              <div className="rounded-3xl border border-neutral-800 p-6 md:p-10 bg-neutral-900/60">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-red-600 grid place-items-center shadow-lg shadow-red-600/30">🗓️</div>
+                  <div>
+                    <h2 className="text-2xl md:text-3xl font-bold">Prendre rendez-vous</h2>
+                    <p className="text-neutral-300">Choisissez votre créneau et envoyez la demande via WhatsApp.</p>
+                  </div>
+                </div>
+
+                <div className="mt-8 grid md:grid-cols-2 gap-6">
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-sm text-neutral-400">Prénom</label>
+                        <input value={firstName} onChange={(e)=>setFirstName(e.target.value)} className="mt-1 w-full rounded-xl bg-neutral-800 border border-neutral-700 px-3 py-2" placeholder="Jean" />
+                      </div>
+                      <div>
+                        <label className="text-sm text-neutral-400">Nom</label>
+                        <input value={lastName} onChange={(e)=>setLastName(e.target.value)} className="mt-1 w-full rounded-xl bg-neutral-800 border border-neutral-700 px-3 py-2" placeholder="Dupont" />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-sm text-neutral-400">Service</label>
+                      <select value={service} onChange={(e)=>{setService(e.target.value); setTime("");}} className="mt-1 w-full rounded-xl bg-neutral-800 border border-neutral-700 px-3 py-2">
+                        {SERVICES.map(s => <option key={s.name} value={s.name}>{s.name}</option>)}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-sm text-neutral-400">Date</label>
+                        <input type="date" value={date} onChange={(e)=>{setDate(e.target.value); setTime("");}} className="mt-1 w-full rounded-xl bg-neutral-800 border border-neutral-700 px-3 py-2" />
+                      </div>
+                      <div>
+                        <label className="text-sm text-neutral-400">Heure</label>
+                        <select value={time} onChange={(e)=>setTime(e.target.value)} disabled={!date} className="mt-1 w-full rounded-xl bg-neutral-800 border border-neutral-700 px-3 py-2">
+                          <option value="" disabled>{!date ? "Choisir une date d'abord" : "Sélectionnez une heure"}</option>
+                          {date && getAvailableTimes(date, durationByService(service), 60).map((t)=> (
+                            <option key={t} value={t}>{t}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between rounded-xl border border-neutral-800 bg-neutral-900/50 px-4 py-3">
+                      <span className="text-neutral-400 text-sm">Tarif estimé</span>
+                      <span className="text-xl font-semibold">{priceFor()}</span>
+                    </div>
+
+                    <button onClick={handleWhatsapp} className="w-full px-5 py-3 rounded-2xl bg-green-600 hover:bg-green-500 font-semibold">Confirmer via WhatsApp</button>
+                  </div>
+
+                  <div className="rounded-2xl border border-neutral-800 p-5 bg-neutral-900/50">
+                    <h3 className="font-semibold mb-2">Horaires du jour</h3>
+                    {date ? (
+                      (()=>{ const oc = getOpenCloseForDate(date); return oc ? (
+                        <p className="text-neutral-300">Ouvert de <strong>{oc.open}</strong> à <strong>{oc.close}</strong>.</p>
+                      ) : (
+                        <p className="text-neutral-400">Fermé ce jour-là.</p>
+                      ); })()
+                    ) : (
+                      <p className="text-neutral-400">Choisissez une date pour voir les horaires et créneaux disponibles.</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Admin (barber only) */}
+            {isAdmin && (
+              <section id="admin" className="mx-auto max-w-6xl px-4 py-16">
+                <div className="rounded-3xl border border-neutral-800 p-6 md:p-10 bg-neutral-900/60">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-2xl bg-neutral-700 grid place-items-center">🔐</div>
+                      <div>
+                        <h2 className="text-2xl md:text-3xl font-bold">Administration</h2>
+                        <p className="text-neutral-300">Export de l'agenda et gestion des réservations (locales).</p>
+                      </div>
+                    </div>
+                    <button onClick={()=>setIsAdmin(false)} className="px-4 py-2 rounded-xl border border-neutral-700 hover:bg-neutral-800">Quitter</button>
+                  </div>
+
+                  <div className="mt-6 grid md:grid-cols-3 gap-6">
+                    <div className="rounded-2xl border border-neutral-800 p-5 bg-neutral-900/50">
+                      <h3 className="font-semibold mb-3">Agenda</h3>
+                      <button onClick={exportICS} className="w-full px-4 py-2 rounded-xl bg-neutral-700 hover:bg-neutral-600 font-medium">Télécharger l'agenda (.ics)</button>
+                    </div>
+
+                    <div className="rounded-2xl border border-neutral-800 p-5 bg-neutral-900/50 md:col-span-2">
+                      <h3 className="font-semibold mb-3">Réservations locales</h3>
+                      <ul className="space-y-2 text-sm max-h-64 overflow-auto pr-2">
+                        {allBookingsList().length === 0 && (
+                          <li className="text-neutral-400">Aucune réservation enregistrée sur cet appareil.</li>
+                        )}
+                        {allBookingsList().map((r, i) => (
+                          <li key={i} className="flex justify-between border-b border-neutral-800 pb-2">
+                            <span className="text-neutral-300">{r.date}</span>
+                            <span>{`${String(Math.floor(r.start/60)).padStart(2,'0')}:${String(r.start%60).padStart(2,'0')} - ${String(Math.floor(r.end/60)).padStart(2,'0')}:${String(r.end%60).padStart(2,'0')}`}</span>
+                            <span className="font-medium">{r.service}</span>
+                            <span>{r.name}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      <button onClick={clearBookings} className="mt-4 px-4 py-2 rounded-xl border border-red-700 text-red-400 hover:bg-red-900/20">Vider les réservations locales</button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {/* Footer */}
+            <footer className="border-t border-neutral-800">
+              <div className="mx-auto max-w-6xl px-4 py-10 text-sm text-neutral-400 flex flex-col md:flex-row items-center justify-between gap-4">
+                <p>© {new Date().getFullYear()} {BRAND.name}. Tous droits réservés.</p>
+                {!isAdmin && <button onClick={()=>setShowAdminLogin(true)} className="text-xs text-neutral-500 hover:text-neutral-300">Espace pro</button>}
+              </div>
+            </footer>
+
+            {/* Admin login modal */}
+            {showAdminLogin && !isAdmin && (
+              <div className="fixed inset-0 z-30 bg-black/60 grid place-items-center p-4">
+                <div className="w-full max-w-sm rounded-2xl border border-neutral-800 bg-neutral-900 p-6">
+                  <h3 className="text-xl font-semibold">Espace professionnel</h3>
+                  <p className="text-neutral-400 text-sm mt-1">Entrez le code pour accéder à l'administration.</p>
+                  <input type="password" value={adminInput} onChange={e=>setAdminInput(e.target.value)} placeholder="Code admin" className="mt-4 w-full rounded-xl bg-neutral-800 border border-neutral-700 px-3 py-2" />
+                  <div className="mt-4 flex gap-2">
+                    <button onClick={()=>{
+                      if (adminInput === ADMIN_CODE) { setIsAdmin(true); setShowAdminLogin(false); setAdminInput(""); window.location.hash = '#admin'; }
+                      else { alert('Code incorrect'); }
+                    }} className="flex-1 px-4 py-2 rounded-xl bg-neutral-700 hover:bg-neutral-600">Se connecter</button>
+                    <button onClick={()=>{ setShowAdminLogin(false); setAdminInput(""); }} className="flex-1 px-4 py-2 rounded-xl border border-neutral-700 hover:bg-neutral-800">Annuler</button>
+                  </div>
+                  <p className="mt-3 text-xs text-neutral-500">Astuce : ajoutez <code>#admin</code> à l'URL pour afficher ce dialogue automatiquement.</p>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      const root = ReactDOM.createRoot(document.getElementById("root"));
+      root.render(<BarberBooking />);
+    </script>
+  </body>
+</html>
